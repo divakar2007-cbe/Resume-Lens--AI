@@ -1,0 +1,13 @@
+services:
+  app:
+    build: .
+    ports:
+      - "8501:8501"
+    env_file:
+      - .env.example   # copy to .env and switch this to .env to customise
+    volumes:
+      - resume_data:/data
+    restart: unless-stopped
+
+volumes:
+  resume_data:
