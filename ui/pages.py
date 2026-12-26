@@ -13,6 +13,45 @@ NAV_GROUPS = [
 PAGES = [page for _, pages in NAV_GROUPS for page in pages]
 # Pages restricted to certain roles when sign-in is enabled.
 PAGE_ROLES = {"Recruiter Workspace": {"recruiter", "admin"}}
+SAFE_PREFERENCES = {"nav", "theme", "light_theme", "use_semantic"}
+RESUME_CONTEXT_KEYS = {
+    "resume", "result", "resume_context_id", "result_context_id", "resume_analyzed_at",
+    "jd_text", "resume_jd", "assistant_jd", "chat_history", "chat_pending",
+    "chat_pending_context_id", "chat_context_id",
+    "builder_data", "builder_suggestion_result", "builder_suggestion_accepted",
+    "builder_suggestion_rejected", "builder_suggestion_jd", "interview",
+    "jobs_live_cache", "jobs_live_role", "jobs_live_location", "jobs_live_employment",
+    "jobs_live_experience", "jobs_live_min", "jobs_jd",
+}
+RESUME_CONTEXT_PREFIXES = ("b_", "ans_", "iv_", "assistant_", "builder_", "suggestion_decision_")
+
+
+def clear_user_session_state(preserve_user=False):
+    """Clear private/session data while retaining safe display preferences."""
+    keep = SAFE_PREFERENCES | ({"user"} if preserve_user else set())
+    for key in list(st.session_state.keys()):
+        if key not in keep:
+            del st.session_state[key]
+
+
+def clear_resume_session_state(preserve_widget_keys=()):
+    """Invalidate all state derived from the active resume and its analysis."""
+    for key in list(st.session_state.keys()):
+        if key not in preserve_widget_keys and (
+                key in RESUME_CONTEXT_KEYS or key.startswith(RESUME_CONTEXT_PREFIXES)):
+            del st.session_state[key]
+
+
+def active_resume_context():
+    """Return a resume and analysis only when both share the active context ID."""
+    resume = st.session_state.get("resume")
+    result = st.session_state.get("result")
+    context_id = st.session_state.get("resume_context_id")
+    if not isinstance(resume, dict) or not isinstance(result, dict) or not context_id:
+        return None, None
+    if st.session_state.get("result_context_id") != context_id:
+        return None, None
+    return resume, result
 
 
 def go_to(page):
@@ -87,9 +126,7 @@ def render_sidebar(user):
         st.divider()
         if user:
             st.caption(f"Signed in as **{user['username']}** ({user['role']})")
-            if st.button("Sign out", key="signout"):
-                st.session_state.pop("user", None)
-                st.rerun()
+            st.button("Sign out", key="signout", on_click=clear_user_session_state)
         st.checkbox("Use semantic AI matching", value=False, key="use_semantic")
         st.caption("Semantic mode uses Sentence Transformers when installed; otherwise the app stays fully usable with TF-IDF.")
         light_theme = st.checkbox(

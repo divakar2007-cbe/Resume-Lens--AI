@@ -35,7 +35,9 @@ network requests, honours "reduce motion", and is a single theme (there is no li
 **Architecture.** ResumeLens retains the previous premium Streamlit interface and reuses the existing `services/`
 resume-analysis layer for parsing, scoring, job matching, the assistant, builder, roadmap, interview and recruiter
 workflows. FastAPI/React files from the enhanced working copy remain optional reference code and are not the
-primary application.
+primary application. The optional FastAPI service in `backend/main.py` does not implement authentication or
+resume-owner checks. Do not expose or run it as a public service until those protections are implemented; deploy
+the Streamlit `app.py` entry point only.
 
 ## Run locally
 
@@ -45,6 +47,25 @@ python -m streamlit run app.py
 ```
 
 Open `http://127.0.0.1:8501` after Streamlit reports that it is running.
+
+## Streamlit Community Cloud
+
+- Select repository `divakar2007-cbe/Resume-Lens--AI`, branch `main`, and main file path `app.py`.
+- Select Python 3.12 to match the tested local and Docker runtime.
+- Add this root-level value under App settings > Secrets:
+
+  ```toml
+  RESUME_ANALYZER_REQUIRE_LOGIN = "1"
+  ```
+
+  The app reads this setting from the environment; Streamlit exposes root-level secrets as environment variables.
+  No API credentials are required for the core app. Do not set the login requirement to `0` on a public deployment.
+- The root `requirements.txt` supplies the Streamlit dependencies, and `.streamlit/config.toml` sets the 10 MB upload
+  limit. No separate API service is needed.
+- SQLite is stored at `database/resume_analyzer.db` by default. `RESUME_ANALYZER_DB_DIR` changes only its local
+  filesystem directory; it does not configure a remote database. Community Cloud local storage is ephemeral, so
+  accounts and history may be lost after restarts or redeployments. Durable persistence requires a managed database
+  and a database adapter/configuration that this project does not currently provide.
 
 ## Features
 
@@ -274,13 +295,16 @@ want live listings, a provider (with its own API key) would need to be added.
 
 ## Accounts, privacy and security
 
-- Sign-in is optional and off by default. Set `RESUME_ANALYZER_REQUIRE_LOGIN=1`
-  to require it. Passwords are hashed with scrypt and a per-user random salt
-  (standard library); usernames are validated; roles are `user`, `recruiter`,
-  `admin`, and only candidates/recruiters can be self-registered. The Recruiter
-  Workspace is restricted to recruiter/admin accounts when sign-in is on.
-- History is isolated per account when sign-in is on. There is no admin UI;
-  create an admin by calling `services.auth.register_user(..., role="admin")`.
+- Sign-in is required by default. Set `RESUME_ANALYZER_REQUIRE_LOGIN=0` only
+  for a private local development instance. On Streamlit Community Cloud, add
+  `RESUME_ANALYZER_REQUIRE_LOGIN = "1"` to App settings > Secrets. Passwords
+  are hashed with scrypt and a per-user random salt (standard library);
+  usernames are validated; roles are `user`, `recruiter`, and `admin`, and
+  only candidates/recruiters can be self-registered. The Recruiter Workspace
+  is restricted to recruiter/admin accounts.
+- History is isolated per account, and anonymous history access is denied.
+  There is no admin UI; create an admin by calling
+  `services.auth.register_user(..., role="admin")`.
 - Uploaded resume files are processed in memory and **never written to disk**.
   The database stores only: candidate name, file name, scores, matched /
   missing skill names, and whether a job description was supplied (unknown for
@@ -290,10 +314,13 @@ want live listings, a provider (with its own API key) would need to be added.
 - Uploads are limited by type (PDF/DOCX/TXT) and size (`RESUME_ANALYZER_MAX_UPLOAD_MB`).
 - Logging never includes resume content.
 - History can be deleted from the History page.
+- Streamlit session data is cleared on sign-out and account changes. A newly
+  selected resume invalidates the prior analysis and assistant conversation.
 - Limits of this setup: SQLite and local sessions suit a single-user or
-  small-team deployment. There is no rate limiting, password reset, email
-  verification, or audit log. Put it behind HTTPS (a reverse proxy) before
-  exposing it to the internet.
+  small-team deployment. Streamlit Community Cloud's local filesystem is not
+  durable storage, so account data and history may be lost on restarts or
+  redeployments. There is no rate limiting, password reset, email verification,
+  or audit log.
 
 ## Configuration
 
@@ -301,7 +328,7 @@ See `.env.example`. All variables are optional.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `RESUME_ANALYZER_REQUIRE_LOGIN` | `0` | Require sign-in |
+| `RESUME_ANALYZER_REQUIRE_LOGIN` | `1` | Require sign-in; disable only for private local development |
 | `RESUME_ANALYZER_MAX_UPLOAD_MB` | `10` | Upload size limit |
 | `RESUME_ANALYZER_LOG_LEVEL` | `INFO` | Logging level |
 | `RESUME_ANALYZER_DB_DIR` | `./database` | Where the SQLite file lives |

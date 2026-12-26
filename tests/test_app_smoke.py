@@ -61,16 +61,30 @@ class _Widgets:
 
     def button(self, label, *a, **kw):
         self._root.out.append(f"[button] {label}")
-        return label in self._root.pressed and not kw.get("disabled", False)
+        clicked = label in self._root.pressed and not kw.get("disabled", False)
+        if clicked and kw.get("on_click"):
+            kw["on_click"](*kw.get("args", ()), **kw.get("kwargs", {}))
+            if kw.get("key") == "signout":
+                raise _Stop()
+        return clicked
 
     def checkbox(self, label, *a, **kw):
-        return label in self._root.pressed
+        key = kw.get("key")
+        if key is not None and key in self._root.session_state:
+            return self._root.session_state[key]
+        return label in self._root.pressed if "value" not in kw else kw["value"]
 
     def form_submit_button(self, *a, **kw):
-        return False
+        return bool(a and a[0] in self._root.pressed)
 
     def file_uploader(self, label, *a, **kw):
-        return self._root.uploads.get(label)
+        current = self._root.uploads.get(label)
+        previous = self._root.file_values.get(label, _MISSING)
+        if current != previous:
+            self._root.file_values[label] = current
+            if current is not None and kw.get("on_change"):
+                kw["on_change"](*kw.get("args", ()), **kw.get("kwargs", {}))
+        return current
 
     def chat_input(self, *a, **kw):
         return None
@@ -131,6 +145,7 @@ class FakeStreamlit(types.ModuleType, _Widgets):
     def reset(self):
         self.session_state = _State()
         self.out, self.pressed, self.uploads, self.charts = [], set(), {}, []
+        self.file_values = {}
         self.sidebar = _Widgets(self)
 
     __getattr__ = _Widgets.__getattr__
@@ -140,6 +155,7 @@ class FakeStreamlit(types.ModuleType, _Widgets):
 
 
 FAKE = FakeStreamlit()
+_MISSING = object()
 _saved = {}
 
 
@@ -184,7 +200,10 @@ JD = "Machine Learning Engineer. Python, SQL, PyTorch required. Docker is a plus
 class AppSmokeBase(unittest.TestCase):
     def setUp(self):
         import services.database as database
+        import services.config as config
         FAKE.reset()
+        self._require_login = config.REQUIRE_LOGIN
+        config.REQUIRE_LOGIN = False
         self._db = database.DB
         self._tmp = tempfile.TemporaryDirectory()
         database.DB = pathlib.Path(self._tmp.name) / "smoke.db"
@@ -193,10 +212,23 @@ class AppSmokeBase(unittest.TestCase):
     def tearDown(self):
         self.database.DB = self._db
         self._tmp.cleanup()
+        import services.config as config
+        config.REQUIRE_LOGIN = self._require_login
+
+    def authenticated_state(self, user_id=1, username="ann", role="user"):
+        import services.config as config
+        config.REQUIRE_LOGIN = True
+        return {
+            "user": {"id": user_id, "username": username, "role": role},
+            "_authenticated_user_id": user_id,
+        }
 
     def run_app(self, page, **state):
         FAKE.session_state["nav"] = page
         FAKE.session_state.update(state)
+        if "chat_pending" in state and "resume_context_id" in FAKE.session_state:
+            FAKE.session_state.setdefault(
+                "chat_pending_context_id", FAKE.session_state["resume_context_id"])
         try:
             runpy.run_path(str(APP), run_name="__main__")
         except _Stop:
@@ -207,7 +239,13 @@ class AppSmokeBase(unittest.TestCase):
         from services.analyzer import analyze_resume
         from services.parser import parse_resume
         resume = parse_resume(_docx_upload(RESUME_PARAS))
-        return {"resume": resume, "result": analyze_resume(resume, JD), "jd_text": JD}
+        return {
+            "resume": resume,
+            "result": analyze_resume(resume, JD),
+            "resume_context_id": "seed-context",
+            "result_context_id": "seed-context",
+            "jd_text": JD,
+        }
 
 
 class TestEveryPageRenders(AppSmokeBase):
@@ -233,17 +271,74 @@ class TestEveryPageRenders(AppSmokeBase):
 class TestAnalyzeFlow(AppSmokeBase):
     def test_uploading_and_analyzing_saves_history_and_session(self):
         FAKE.uploads["Upload Resume (PDF/DOCX/TXT)"] = _docx_upload(RESUME_PARAS)
+        auth_state = self.authenticated_state()
+        self.run_app("Analyze Resume", **auth_state)
+        FAKE.session_state["resume_jd"] = JD
         FAKE.pressed.add("Analyze resume")
-        FAKE.session_state["Paste Target Job Description"] = JD
         out = self.run_app("Analyze Resume")
         self.assertIn("result", FAKE.session_state)
-        self.assertEqual(len(self.database.get_history()), 1)
+        self.assertEqual(len(self.database.get_history(1)), 1)
         self.assertNotIn("Unexpected error", out)
         # the job description really reached the analysis
         self.assertEqual(FAKE.session_state["result"]["matching_method"], "TF-IDF cosine similarity")
         self.assertEqual(FAKE.session_state["jd_text"], JD)
         self.assertTrue(FAKE.session_state["resume_analyzed_at"])
         self.assertIn("pytorch", FAKE.session_state["result"]["missing_skills"])
+
+    def test_switching_resumes_replaces_context_and_clears_old_chat(self):
+        first = _docx_upload(["Alex One", "alex@example.com", "Experience",
+                              "Built a Python analytics pipeline."], "alex.docx")
+        second = _docx_upload(["Bea Two", "bea@example.com", "Projects",
+                               "Maintained a Go service with Kubernetes rollouts."], "bea.docx")
+        label = "Upload Resume (PDF/DOCX/TXT)"
+        FAKE.uploads[label] = first
+        self.run_app("Analyze Resume")
+        FAKE.session_state["resume_jd"] = JD
+        FAKE.pressed.add("Analyze resume")
+        self.run_app("Analyze Resume")
+        first_context = FAKE.session_state["resume_context_id"]
+        FAKE.session_state["chat_history"] = [
+            {"role": "user", "content": "Resume A conversation"},
+            {"role": "assistant", "content": "Python analytics pipeline"},
+        ]
+
+        FAKE.uploads[label] = second
+        FAKE.pressed.clear()
+        self.run_app("Analyze Resume")
+        for key in ("resume", "result", "chat_history", "resume_context_id", "result_context_id"):
+            self.assertNotIn(key, FAKE.session_state)
+
+        FAKE.session_state["resume_jd"] = JD
+        FAKE.pressed.add("Analyze resume")
+        self.run_app("Analyze Resume")
+        self.assertEqual(FAKE.session_state["resume"]["name"], "Bea Two")
+        self.assertNotEqual(FAKE.session_state["resume_context_id"], first_context)
+        self.assertEqual(FAKE.session_state["result_context_id"], FAKE.session_state["resume_context_id"])
+        self.assertEqual(FAKE.session_state["chat_history"], [])
+
+        FAKE.session_state["chat_pending"] = "Summarize my projects."
+        FAKE.session_state["chat_pending_context_id"] = FAKE.session_state["resume_context_id"]
+        self.run_app("Talk to Resume")
+        history = FAKE.session_state["chat_history"]
+        self.assertNotIn("Resume A conversation", str(history))
+        self.assertNotIn("Python analytics pipeline", str(history))
+        self.assertIn("Kubernetes", str(history))
+
+    def test_failed_new_upload_does_not_retain_previous_resume_or_analysis(self):
+        label = "Upload Resume (PDF/DOCX/TXT)"
+        FAKE.uploads[label] = _docx_upload(RESUME_PARAS)
+        self.run_app("Analyze Resume")
+        FAKE.pressed.add("Analyze resume")
+        self.run_app("Analyze Resume")
+        self.assertIn("resume", FAKE.session_state)
+
+        FAKE.uploads[label] = _Upload(b"not a pdf", "bad.pdf")
+        FAKE.pressed.clear()
+        FAKE.pressed.add("Analyze resume")
+        out = self.run_app("Analyze Resume")
+        self.assertIn("Could not read", out)
+        for key in ("resume", "result", "chat_history", "resume_context_id", "result_context_id"):
+            self.assertNotIn(key, FAKE.session_state)
 
     def test_corrupted_upload_shows_friendly_error_without_crashing(self):
         FAKE.uploads["Upload Resume (PDF/DOCX/TXT)"] = _Upload(b"not a pdf", "bad.pdf")
@@ -254,8 +349,9 @@ class TestAnalyzeFlow(AppSmokeBase):
 
     def test_dashboard_reflects_saved_history(self):
         self.database.save_analysis({"name": "Ann", "filename": "a.pdf"},
-                                    {"match_score": 70, "ats_score": 80, "matched_skills": [], "missing_skills": ["docker"]})
-        out = self.run_app("Dashboard")
+                                    {"match_score": 70, "ats_score": 80, "matched_skills": [], "missing_skills": ["docker"]},
+                                    user_id=1)
+        out = self.run_app("Dashboard", **self.authenticated_state())
         self.assertIn("Ann", out)
         self.assertIn("docker", out)
         self.assertIn("Average Job Match", out)
@@ -269,10 +365,10 @@ class TestAnalyzeFlow(AppSmokeBase):
     def test_dashboard_score_trend_uses_saved_timestamps(self):
         self.database.save_analysis({"name": "Earlier", "filename": "earlier.pdf"},
                                     {"match_score": 61, "ats_score": 72, "matched_skills": [], "missing_skills": [],
-                                     "ats_checks": {"Job description supplied": True}})
+                                     "ats_checks": {"Job description supplied": True}}, user_id=1)
         self.database.save_analysis({"name": "Later", "filename": "later.pdf"},
                                     {"match_score": 75, "ats_score": 84, "matched_skills": [], "missing_skills": [],
-                                     "ats_checks": {"Job description supplied": True}})
+                                     "ats_checks": {"Job description supplied": True}}, user_id=1)
         connection = self.database.connect()
         try:
             connection.execute("UPDATE analyses SET analyzed_at = ? WHERE filename = ?",
@@ -283,7 +379,7 @@ class TestAnalyzeFlow(AppSmokeBase):
         finally:
             connection.close()
 
-        self.run_app("Dashboard")
+        self.run_app("Dashboard", **self.authenticated_state())
         self.assertEqual(len(FAKE.charts), 1)
         chart = FAKE.charts[0]["chart"]
         self.assertEqual(list(chart.data["Analyzed At"].dt.strftime("%Y-%m-%d")),
@@ -327,6 +423,14 @@ class TestAssistantWorkspace(AppSmokeBase):
         self.assertIn("rl-quote", out)          # evidence panel quoted real resume lines
         self.assertTrue(history[1]["evidence"])
 
+    def test_assistant_rejects_an_analysis_from_a_different_resume_context(self):
+        state = self.seed_analysis()
+        state["result_context_id"] = "different-resume"
+        state["chat_history"] = [{"role": "assistant", "content": "stale private answer"}]
+        out = self.run_app("Talk to Resume", **state)
+        self.assertIn("needs an analyzed resume", out)
+        self.assertNotIn("stale private answer", out)
+
     def test_every_suggested_question_is_answered_without_error(self):
         from services.chat import SUGGESTED_PROMPTS
         seeded = self.seed_analysis()
@@ -345,7 +449,8 @@ class TestAssistantWorkspace(AppSmokeBase):
 class TestHomePage(AppSmokeBase):
     def test_home_keeps_hero_assistant_entry_and_recent_activity_without_explore_cards(self):
         self.database.save_analysis({"name": "Ann", "filename": "a.pdf"},
-                                    {"match_score": 70, "ats_score": 80, "matched_skills": [], "missing_skills": []})
+                                    {"match_score": 70, "ats_score": 80, "matched_skills": [], "missing_skills": []},
+                                    user_id=1)
         out = self.run_app("Home")
         self.assertIn("[button] Analyze My Resume", out)
         self.assertIn("[button] Talk to Your Resume AI", out)
@@ -396,10 +501,11 @@ class TestPagesWithData(AppSmokeBase):
     def test_history_record_can_be_deleted(self):
         for name in ("Ann", "Bob"):
             self.database.save_analysis({"name": name, "filename": f"{name}.pdf"},
-                                        {"match_score": 60, "ats_score": 70, "matched_skills": ["python"], "missing_skills": []})
+                                        {"match_score": 60, "ats_score": 70, "matched_skills": ["python"], "missing_skills": []},
+                                        user_id=1)
         FAKE.pressed.add("Delete this record")
-        self.run_app("History")
-        self.assertEqual(len(self.database.get_history()), 1)
+        self.run_app("History", **self.authenticated_state())
+        self.assertEqual(len(self.database.get_history(1)), 1)
 
 
 class TestBuilderPersistence(AppSmokeBase):
@@ -473,6 +579,23 @@ class TestBlockedComponents(AppSmokeBase):
 
 
 class TestLoginGate(AppSmokeBase):
+    def test_login_flow_sets_account_and_removes_login_widget_data(self):
+        from services.auth import register_user
+        register_user("alice_login", "correct-horse")
+        import services.config as config
+        config.REQUIRE_LOGIN = True
+        FAKE.session_state["Username"] = "alice_login"
+        FAKE.session_state["Password"] = "correct-horse"
+        FAKE.pressed.add("Sign in")
+
+        self.run_app("Home")
+        self.assertEqual(FAKE.session_state["user"]["username"], "alice_login")
+
+        FAKE.pressed.clear()
+        self.run_app("Home")
+        self.assertEqual(FAKE.session_state["_authenticated_user_id"], FAKE.session_state["user"]["id"])
+        self.assertNotIn("Password", FAKE.session_state)
+
     def test_login_required_blocks_app_until_signed_in(self):
         import services.config as config
         config.REQUIRE_LOGIN = True
@@ -485,6 +608,48 @@ class TestLoginGate(AppSmokeBase):
             self.assertIn("Welcome back, ann", out)
         finally:
             config.REQUIRE_LOGIN = False
+
+    def test_logout_clears_private_state_but_keeps_safe_preferences(self):
+        state = self.seed_analysis()
+        FAKE.session_state.update(state)
+        FAKE.session_state.update(self.authenticated_state())
+        FAKE.session_state.update({
+            "chat_history": [{"role": "user", "content": "private chat"}],
+            "recruiter_rows": [{"Candidate": "private candidate"}],
+            "history_search": "private search",
+            "theme": "light",
+            "light_theme": True,
+            "use_semantic": True,
+        })
+        FAKE.pressed.add("Sign out")
+        self.run_app("Home")
+        for key in ("user", "_authenticated_user_id", "resume", "result", "chat_history",
+                    "recruiter_rows", "history_search"):
+            self.assertNotIn(key, FAKE.session_state)
+        self.assertEqual(FAKE.session_state["theme"], "light")
+        self.assertTrue(FAKE.session_state["light_theme"])
+        self.assertTrue(FAKE.session_state["use_semantic"])
+
+    def test_account_switch_clears_previous_user_data_before_render(self):
+        state = self.seed_analysis()
+        FAKE.session_state.update(state)
+        FAKE.session_state.update({
+            "user": {"id": 1, "username": "ann", "role": "user"},
+            "_authenticated_user_id": 1,
+            "chat_history": [{"role": "assistant", "content": "Ann's resume details"}],
+            "theme": "light",
+        })
+        import services.config as config
+        config.REQUIRE_LOGIN = True
+        out = self.run_app("Dashboard", user={"id": 2, "username": "bob", "role": "user"})
+        self.assertEqual(FAKE.session_state["_authenticated_user_id"], 2)
+        self.assertEqual(FAKE.session_state["user"]["username"], "bob")
+        self.assertNotIn("resume", FAKE.session_state)
+        self.assertNotIn("result", FAKE.session_state)
+        self.assertNotIn("chat_history", FAKE.session_state)
+        self.assertEqual(FAKE.session_state["theme"], "light")
+        self.assertNotIn("Ann's resume details", out)
+        self.assertNotIn("Dana Roy", out)
 
     def test_candidate_role_cannot_open_recruiter_page(self):
         from ui.pages import can_access

@@ -6,15 +6,16 @@ import streamlit as st
 from services.analyzer import analyze_resume
 from services.chat import SUGGESTED_PROMPTS, ResumeChat
 from ui import components as c
-from ui.pages import go_to, need_analysis, semantic_enabled
+from ui.pages import active_resume_context, go_to, need_analysis, semantic_enabled
 
 
 def _set_pending(prompt):
     st.session_state["chat_pending"] = prompt
+    st.session_state["chat_pending_context_id"] = st.session_state.get("resume_context_id")
 
 
 def render_assistant():
-    resume, result = st.session_state.get("resume"), st.session_state.get("result")
+    resume, result = active_resume_context()
     top, back1, back2 = st.columns([4, 1, 1])
     with top:
         c.page_header("Talk to your resume", "Ask questions and get answers grounded in what your resume actually says.",
@@ -22,14 +23,28 @@ def render_assistant():
     back1.button("Dashboard", on_click=go_to, args=("Dashboard",), **c.stretch(), key="chat_back_dash")
     back2.button("Home", on_click=go_to, args=("Home",), **c.stretch(), key="chat_back_home")
     if not resume:
+        st.session_state.pop("chat_history", None)
+        st.session_state.pop("chat_pending", None)
+        st.session_state.pop("chat_pending_context_id", None)
+        st.session_state.pop("chat_context_id", None)
         return need_analysis("The resume assistant")
 
+    if st.session_state.get("chat_context_id") != st.session_state.get("resume_context_id"):
+        st.session_state["chat_history"] = []
+        if (st.session_state.get("chat_pending") is not None and
+                st.session_state.get("chat_pending_context_id") != st.session_state["resume_context_id"]):
+            st.session_state.pop("chat_pending", None)
+            st.session_state.pop("chat_pending_context_id", None)
+        st.session_state["chat_context_id"] = st.session_state["resume_context_id"]
     history = st.session_state.setdefault("chat_history", [])
     # Handle new input before drawing so the conversation shows it immediately.
-    question = st.chat_input("Ask about your resume") or st.session_state.pop("chat_pending", None)
+    typed_question = st.chat_input("Ask about your resume")
+    pending_question = st.session_state.pop("chat_pending", None)
+    st.session_state.pop("chat_pending_context_id", None)
+    question = typed_question or pending_question
     if question:
         with st.spinner("Analyzing your resume context..."):
-            reply = ResumeChat(resume, st.session_state.get("result")).answer(question, history)
+            reply = ResumeChat(resume, result).answer(question, history)
         history.append({"role": "user", "content": question})
         history.append({"role": "assistant", "content": reply["answer"], "evidence": reply["evidence"],
                         "grounded": reply["grounded"], "provider": reply.get("provider"),
@@ -69,6 +84,7 @@ def render_assistant():
         if st.button("Analyze fit", key="assistant_fit"):
             if jd.strip():
                 st.session_state["result"] = analyze_resume(resume, jd, use_semantic=semantic_enabled())
+                st.session_state["result_context_id"] = st.session_state["resume_context_id"]
                 st.session_state["jd_text"] = jd
                 st.session_state["resume_analyzed_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 st.success("Done. Ask: \"Am I suitable for this job?\"")

@@ -8,6 +8,7 @@ from services.database import DatabaseError, clear_history, delete_record, get_h
 from services.ml_model import MLModelError, train_and_evaluate
 from services.roadmap import build_learning_roadmap
 from ui import components as c
+from ui.pages import active_resume_context
 
 
 def _load(user_id):
@@ -51,7 +52,7 @@ def render_dashboard(user):
     records = _analysis_records(history)
     match_scores = [row["_match_score"] for row in records if row["_match_score"] is not None]
     ats_scores = [row["_ats_score"] for row in records if row["_ats_score"] is not None]
-    resume, result = st.session_state.get("resume"), st.session_state.get("result")
+    resume, result = active_resume_context()
 
     c.kpi_row([
         {"label": "Average Job Match", "value": round(sum(match_scores) / len(match_scores)) if match_scores else "—",

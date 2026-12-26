@@ -7,7 +7,7 @@ from services.interview import CATEGORIES, ROLES, evaluate_answer, generate_ques
 from services.recommender import fetch_live_jobs, match_live_job, recommend_jobs
 from services.roadmap import build_learning_roadmap
 from ui import components as c
-from ui.pages import need_analysis, semantic_enabled
+from ui.pages import active_resume_context, need_analysis, semantic_enabled
 
 # --------------------------------------------------------------------------- builder
 _FIELDS = ["name", "email", "phone", "location", "linkedin", "github", "summary"]
@@ -32,7 +32,7 @@ def _load_builder(resume):
 def render_builder():
     c.page_header("Resume builder", "Edit on the left, see the formatted resume on the right, then export. "
                   "Only include information that is true.", "Career tools")
-    resume, result = st.session_state.get("resume"), st.session_state.get("result")
+    resume, result = active_resume_context()
     # Widget state is discarded when this page isn't shown, so edits are kept in
     # a plain dict and restored into the widgets on each visit.
     if "builder_data" not in st.session_state:
@@ -157,7 +157,7 @@ def render_builder():
 # --------------------------------------------------------------------------- jobs
 def render_jobs():
     c.page_header("Job recommendations", "Find genuine vacancies and compare them with the currently analyzed resume.", "Career tools")
-    resume = st.session_state.get("resume")
+    resume, _ = active_resume_context()
     if not resume:
         return need_analysis("Job recommendations")
     c.html(c.callout("Genuine live listings from Remotive",
@@ -250,7 +250,7 @@ def render_jobs():
 def render_roadmap():
     c.page_header("Skill roadmap", "A learning plan for the skills your target job asks for and your resume doesn't show yet.",
                   "Career tools")
-    result = st.session_state.get("result")
+    _, result = active_resume_context()
     if not result:
         return need_analysis("The roadmap")
     gaps = result.get("skill_gap_priority", [])
@@ -290,7 +290,8 @@ def _step(delta):
 
 def render_interview():
     c.page_header("Mock interview", "Practice answers and get transparent, criteria-based feedback.", "Career tools")
-    resume = st.session_state.get("resume") or {}
+    resume, _ = active_resume_context()
+    resume = resume or {}
     session = st.session_state.get("interview")
     with st.expander("Interview setup", expanded=not session):
         role = st.selectbox("Role", ROLES, key="iv_role")

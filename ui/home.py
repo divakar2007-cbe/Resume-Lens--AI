@@ -3,10 +3,10 @@ import streamlit as st
 
 from services.database import DatabaseError, get_stats
 from ui import components as c
-from ui.pages import go_to
+from ui.pages import active_resume_context, go_to
 
 def render_home(user):
-    resume, result = st.session_state.get("resume"), st.session_state.get("result")
+    resume, result = active_resume_context()
     user_id = user["id"] if user else None
     try:
         stats = get_stats(user_id)

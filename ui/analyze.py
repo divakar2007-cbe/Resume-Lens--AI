@@ -1,6 +1,7 @@
 """Analyze Resume: upload workspace and the tabbed results view."""
 import json
 from datetime import datetime
+from uuid import uuid4
 
 import streamlit as st
 
@@ -9,7 +10,7 @@ from services.database import DatabaseError, save_analysis
 from services.parser import ResumeParsingError, parse_resume
 from services.recommender import recommend_jobs
 from ui import components as c
-from ui.pages import go_to, semantic_enabled
+from ui.pages import active_resume_context, clear_resume_session_state, go_to, semantic_enabled
 
 SECTION_NAMES = ["summary", "objective", "education", "experience", "projects",
                  "skills", "certifications", "achievements", "publications"]
@@ -23,36 +24,45 @@ def render_analyze(user):
                   "Resume analyzer")
     left, right = st.columns(2, gap="large")
     with left:
-        uploaded = st.file_uploader("Upload Resume (PDF/DOCX/TXT)", type=["pdf", "docx", "txt"])
+        uploaded = st.file_uploader("Upload Resume (PDF/DOCX/TXT)", type=["pdf", "docx", "txt"],
+                                    key="resume_upload", on_change=clear_resume_session_state)
         if uploaded:
             size_kb = max(1, len(uploaded.getvalue()) // 1024)
             c.html(c.chips([uploaded.name, f"{size_kb} KB"], "accent"))
     with right:
-        jd = st.text_area("Paste Target Job Description", height=190,
+        jd = st.text_area("Paste Target Job Description", key="resume_jd", height=190,
                           placeholder="Paste the job posting here to get a job-match score and skill gaps.")
     if not jd.strip():
         st.caption("No job description yet: you'll still get an ATS compatibility score, but no job-match score.")
 
     if uploaded and st.button("Analyze resume", type="primary", **c.stretch()):
+        clear_resume_session_state(preserve_widget_keys=("resume_jd",))
         with st.status("Analyzing resume", expanded=True) as status:
             try:
                 st.write("Reading the file and extracting text")
                 resume = parse_resume(uploaded)
                 st.write(f"Detected {len(resume['skills'])} skills and {len([s for s in resume['sections'].values() if s])} sections")
                 result = analyze_resume(resume, jd, use_semantic=semantic_enabled())
+                context_id = uuid4().hex
                 st.write("Scored ATS compatibility" + (" and job match" if jd.strip() else ""))
                 st.session_state.update(
                     resume=resume,
                     result=result,
+                    resume_context_id=context_id,
+                    result_context_id=context_id,
                     jd_text=jd,
                     chat_history=[],
+                    chat_context_id=context_id,
                     resume_analyzed_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 )
-                try:
-                    save_analysis(resume, result, user_id=user["id"] if user else None)
-                    st.write("Saved scores to history (resume text is not stored)")
-                except DatabaseError as e:
-                    st.warning(f"Analysis complete, but it could not be saved to history: {e}")
+                if user:
+                    try:
+                        save_analysis(resume, result, user_id=user["id"])
+                        st.write("Saved scores to history (resume text is not stored)")
+                    except DatabaseError as e:
+                        st.warning(f"Analysis complete, but it could not be saved to history: {e}")
+                else:
+                    st.caption("History is saved only for signed-in users.")
                 status.update(label="Analysis complete", state="complete", expanded=False)
             except ResumeParsingError as e:
                 status.update(label="Could not read this file", state="error")
@@ -61,8 +71,9 @@ def render_analyze(user):
                 status.update(label="Analysis failed", state="error")
                 st.error(f"Unexpected error while analyzing this resume: {e}")
 
-    if "result" in st.session_state:
-        show_analysis(st.session_state["resume"], st.session_state["result"])
+    resume, result = active_resume_context()
+    if resume and result:
+        show_analysis(resume, result)
     else:
         c.empty_state("Upload a resume to begin. Files are processed in memory and never written to disk.")
 

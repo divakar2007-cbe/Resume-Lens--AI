@@ -8,7 +8,12 @@ def _env_bool(name, default=False):
     value = os.environ.get(name)
     if value is None:
         return default
-    return value.strip().lower() in {"1", "true", "yes", "on"}
+    value = value.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    return default
 
 
 def _env_int(name, default):
@@ -18,9 +23,8 @@ def _env_int(name, default):
         return default
 
 
-# Require sign-in before the app can be used. Off by default so existing
-# single-user local behaviour is unchanged.
-REQUIRE_LOGIN = _env_bool("RESUME_ANALYZER_REQUIRE_LOGIN", False)
+# Require sign-in unless explicitly disabled for local development.
+REQUIRE_LOGIN = _env_bool("RESUME_ANALYZER_REQUIRE_LOGIN", True)
 # Largest accepted resume upload, in megabytes.
 MAX_UPLOAD_MB = _env_int("RESUME_ANALYZER_MAX_UPLOAD_MB", 10)
 LOG_LEVEL = os.environ.get("RESUME_ANALYZER_LOG_LEVEL", "INFO").upper()

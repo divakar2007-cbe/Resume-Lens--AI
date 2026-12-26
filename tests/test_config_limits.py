@@ -1,4 +1,5 @@
 """Tests for environment configuration and the upload size limit."""
+import importlib
 import os
 import unittest
 from unittest import mock
@@ -21,6 +22,8 @@ class TestConfigHelpers(unittest.TestCase):
             with mock.patch.dict(os.environ, {"X_FLAG": raw}):
                 self.assertEqual(config._env_bool("X_FLAG"), expected)
         self.assertFalse(config._env_bool("X_UNSET_FLAG"))
+        with mock.patch.dict(os.environ, {"X_FLAG": "unexpected"}):
+            self.assertTrue(config._env_bool("X_FLAG", True))
 
     def test_int_parsing_falls_back_on_garbage(self):
         with mock.patch.dict(os.environ, {"X_NUM": "abc"}):
@@ -28,8 +31,10 @@ class TestConfigHelpers(unittest.TestCase):
         with mock.patch.dict(os.environ, {"X_NUM": "12"}):
             self.assertEqual(config._env_int("X_NUM", 7), 12)
 
-    def test_login_is_off_by_default(self):
-        self.assertFalse(config.REQUIRE_LOGIN)
+    def test_login_is_on_by_default(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            importlib.reload(config)
+            self.assertTrue(config.REQUIRE_LOGIN)
 
 
 class TestUploadLimit(unittest.TestCase):

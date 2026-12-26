@@ -16,6 +16,10 @@ class DatabaseError(Exception):
     pass
 
 
+def _valid_user_id(user_id):
+    return isinstance(user_id, int) and not isinstance(user_id, bool) and user_id > 0
+
+
 def connect():
     try:
         c = sqlite3.connect(DB)
@@ -39,6 +43,8 @@ def connect():
 
 
 def save_analysis(r, a, user_id=None):
+    if not _valid_user_id(user_id):
+        raise DatabaseError("An authenticated user is required to save analysis history.")
     from datetime import datetime
     c = None
     try:
@@ -69,17 +75,16 @@ def save_analysis(r, a, user_id=None):
 
 
 def get_history(user_id=None):
-    """Latest 100 analyses. With ``user_id`` only that user's rows are
-    returned; without it the behaviour is unchanged (all rows)."""
+    """Return the latest 100 analyses for one authenticated user."""
+    if not _valid_user_id(user_id):
+        return []
     c = None
     try:
         c = connect()
         query = ("SELECT analyzed_at,candidate,filename,match_score,ats_score,matched,gaps,id,has_job_description "
                  "FROM analyses")
-        params = ()
-        if user_id is not None:
-            query += " WHERE user_id = ?"
-            params = (user_id,)
+        query += " WHERE user_id = ?"
+        params = (user_id,)
         rows = c.execute(query + " ORDER BY id DESC LIMIT 100", params).fetchall()
     except sqlite3.Error as e:
         raise DatabaseError(f"Could not load analysis history: {e}") from e
@@ -132,15 +137,13 @@ def get_stats(user_id=None):
 
 
 def clear_history(user_id=None):
-    """Delete saved analysis history (all rows, or one user's rows). Returns
-    the number of rows removed. Resume files and text are never stored."""
+    """Delete one authenticated user's history; anonymous requests are no-ops."""
+    if not _valid_user_id(user_id):
+        return 0
     c = None
     try:
         c = connect()
-        if user_id is None:
-            cur = c.execute("DELETE FROM analyses")
-        else:
-            cur = c.execute("DELETE FROM analyses WHERE user_id = ?", (user_id,))
+        cur = c.execute("DELETE FROM analyses WHERE user_id = ?", (user_id,))
         c.commit()
         return cur.rowcount
     except sqlite3.Error as e:
@@ -151,15 +154,13 @@ def clear_history(user_id=None):
 
 
 def delete_record(record_id, user_id=None):
-    """Delete one saved analysis. With ``user_id`` only that user's own row can
-    be removed. Returns True if a row was deleted."""
+    """Delete one row belonging to an authenticated user."""
+    if not _valid_user_id(user_id):
+        return False
     c = None
     try:
         c = connect()
-        if user_id is None:
-            cur = c.execute("DELETE FROM analyses WHERE id = ?", (record_id,))
-        else:
-            cur = c.execute("DELETE FROM analyses WHERE id = ? AND user_id = ?", (record_id, user_id))
+        cur = c.execute("DELETE FROM analyses WHERE id = ? AND user_id = ?", (record_id, user_id))
         c.commit()
         return cur.rowcount > 0
     except sqlite3.Error as e:

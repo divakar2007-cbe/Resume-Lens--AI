@@ -78,10 +78,16 @@ class TestUserScopedHistory(AuthTestCase):
         self.assertEqual([r["Candidate"] for r in database.get_history(a)], ["Ann"])
         self.assertEqual([r["Candidate"] for r in database.get_history(b)], ["Bob"])
 
-    def test_unscoped_history_still_returns_everything(self):
+    def test_anonymous_history_read_and_delete_are_denied(self):
         self._save("Ann", 1, [])
-        self._save("Bob", None, [])
-        self.assertEqual(len(database.get_history()), 2)
+        self._save("Bob", 2, [])
+        rows = {r["Candidate"]: r["ID"] for user_id in (1, 2)
+                for r in database.get_history(user_id)}
+        self.assertEqual(database.get_history(), [])
+        self.assertEqual(database.clear_history(), 0)
+        self.assertFalse(database.delete_record(rows["Ann"]))
+        self.assertEqual([r["Candidate"] for r in database.get_history(1)], ["Ann"])
+        self.assertEqual([r["Candidate"] for r in database.get_history(2)], ["Bob"])
 
     def test_stats_and_top_gaps(self):
         self._save("Ann", 1, ["docker", "sql"])
@@ -97,16 +103,18 @@ class TestUserScopedHistory(AuthTestCase):
         self._save("Ann", 1, [])
         self._save("Bob", 2, [])
         self.assertEqual(database.clear_history(1), 1)
-        self.assertEqual(len(database.get_history()), 1)
+        self.assertEqual(database.get_history(1), [])
+        self.assertEqual([r["Candidate"] for r in database.get_history(2)], ["Bob"])
 
     def test_history_rows_expose_an_id_and_single_records_can_be_deleted(self):
         self._save("Ann", 1, [])
         self._save("Bob", 2, [])
-        rows = {r["Candidate"]: r["ID"] for r in database.get_history()}
+        rows = {r["Candidate"]: r["ID"] for user_id in (1, 2)
+                for r in database.get_history(user_id)}
         self.assertFalse(database.delete_record(rows["Ann"], user_id=2))     # not Bob's record
-        self.assertEqual(len(database.get_history()), 2)
+        self.assertEqual(len(database.get_history(1)) + len(database.get_history(2)), 2)
         self.assertTrue(database.delete_record(rows["Ann"], user_id=1))
-        self.assertEqual([r["Candidate"] for r in database.get_history()], ["Bob"])
+        self.assertEqual([r["Candidate"] for r in database.get_history(2)], ["Bob"])
         self.assertFalse(database.delete_record(99999))
 
     def test_old_database_without_user_id_column_is_migrated(self):
@@ -117,11 +125,12 @@ class TestUserScopedHistory(AuthTestCase):
         conn.execute("INSERT INTO analyses(analyzed_at,candidate,filename,match_score,ats_score,matched,gaps)"
                      " VALUES('2026-01-01','Old','old.pdf',50,50,'','')")
         conn.commit(); conn.close()
-        old_record = database.get_history()[0]
-        self.assertEqual(old_record["Candidate"], "Old")
-        self.assertIsNone(old_record["Has Job Description"])
+        self.assertEqual(database.get_history(), [])
+        self.assertEqual(database.get_history(3), [])
         self._save("New", 3, [])
-        self.assertEqual(len(database.get_history()), 2)
+        records = database.get_history(3)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["Candidate"], "New")
 
 
 if __name__ == "__main__":
