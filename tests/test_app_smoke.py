@@ -61,9 +61,16 @@ class _Widgets:
 
     def button(self, label, *a, **kw):
         self._root.out.append(f"[button] {label}")
+        key = kw.get("key")
+        if key is not None and kw.get("on_click"):
+            self._root.callbacks[key] = (
+                kw["on_click"], kw.get("args", ()), kw.get("kwargs", {}))
         clicked = label in self._root.pressed and not kw.get("disabled", False)
         if clicked and kw.get("on_click"):
-            kw["on_click"](*kw.get("args", ()), **kw.get("kwargs", {}))
+            if key in self._root.skip_callbacks:
+                self._root.skip_callbacks.remove(key)
+            else:
+                kw["on_click"](*kw.get("args", ()), **kw.get("kwargs", {}))
             if kw.get("key") == "signout":
                 raise _Stop()
         return clicked
@@ -75,7 +82,12 @@ class _Widgets:
         return label in self._root.pressed if "value" not in kw else kw["value"]
 
     def form_submit_button(self, *a, **kw):
-        return bool(a and a[0] in self._root.pressed)
+        if a:
+            self._root.out.append(f"[form button] {a[0]}")
+        submitted = bool(a and a[0] in self._root.pressed)
+        if submitted and kw.get("on_click"):
+            kw["on_click"](*kw.get("args", ()), **kw.get("kwargs", {}))
+        return submitted
 
     def file_uploader(self, label, *a, **kw):
         current = self._root.uploads.get(label)
@@ -97,9 +109,11 @@ class _Widgets:
         return value if value is not None else ""
 
     def text_input(self, label, value="", key=None, **kw):
+        self._root.out.append(f"[text input] {label}")
         return self._field(label, value, key)
 
     def text_area(self, label, value="", key=None, **kw):
+        self._root.out.append(f"[text area] {label}")
         return self._field(label, value, key)
 
     def selectbox(self, label, options, key=None, **kw):
@@ -126,9 +140,11 @@ class _Widgets:
         return [_Widgets(self._root) for _ in labels]
 
     def expander(self, *a, **kw):
+        if a:
+            self._root.expanders.append(str(a[0]))
         return _Widgets(self._root)
 
-    form = spinner = chat_message = status = expander
+    form = spinner = chat_message = status = lambda self, *a, **kw: _Widgets(self._root)
 
     def stop(self):
         raise _Stop()
@@ -145,7 +161,9 @@ class FakeStreamlit(types.ModuleType, _Widgets):
     def reset(self):
         self.session_state = _State()
         self.out, self.pressed, self.uploads, self.charts = [], set(), {}, []
+        self.expanders = []
         self.file_values = {}
+        self.callbacks, self.skip_callbacks = {}, set()
         self.sidebar = _Widgets(self)
 
     __getattr__ = _Widgets.__getattr__
@@ -235,6 +253,15 @@ class AppSmokeBase(unittest.TestCase):
             pass
         return "\n".join(FAKE.out)
 
+    def run_app_with_pre_callback(self, page, callback_key):
+        callback = FAKE.callbacks.get(callback_key)
+        if callback is None:
+            raise AssertionError(f"callback {callback_key} was not rendered previously")
+        function, args, kwargs = callback
+        function(*args, **kwargs)
+        FAKE.skip_callbacks.add(callback_key)
+        return self.run_app(page)
+
     def seed_analysis(self):
         from services.analyzer import analyze_resume
         from services.parser import parse_resume
@@ -249,7 +276,8 @@ class AppSmokeBase(unittest.TestCase):
 
 
 class TestEveryPageRenders(AppSmokeBase):
-    PAGES = ["Home", "Analyze Resume", "Talk to Resume", "Dashboard", "Resume Builder", "Job Recommendations",
+    PAGES = ["Home", "Analyze Resume", "Talk to Resume", "Dashboard", "Resume Builder", "Job Recommendation",
+             "Live Job Recommendation",
              "Skill Roadmap", "Mock Interview", "Recruiter Workspace", "Compare Versions", "Model Evaluation", "History"]
 
     def test_all_pages_render_when_empty(self):
@@ -263,12 +291,47 @@ class TestEveryPageRenders(AppSmokeBase):
             self.run_app(page, **self.seed_analysis())
 
     def test_pages_that_need_analysis_explain_why_when_empty(self):
-        for page in ("Talk to Resume", "Skill Roadmap", "Job Recommendations"):
+        for page in ("Talk to Resume", "Skill Roadmap", "Job Recommendation", "Live Job Recommendation"):
             FAKE.reset()
             self.assertIn("Analyze Resume", self.run_app(page))
 
+    def test_sidebar_has_one_job_recommendation_parent_with_two_children(self):
+        from ui.pages import JOB_RECOMMENDATION_PAGES
+
+        FAKE.session_state["active_job_description_draft"] = "stale duplicate editor content"
+        FAKE.session_state["active_job_description_editing"] = True
+        out = self.run_app("Home")
+        self.assertEqual(
+            JOB_RECOMMENDATION_PAGES,
+            ["Job Recommendation", "Live Job Recommendation"],
+        )
+        self.assertIn("Job Recommendation", FAKE.expanders)
+        self.assertNotIn("Job Description", FAKE.expanders)
+        self.assertEqual(out.count("[button] Job Recommendation"), 1)
+        self.assertEqual(out.count("[button] Live Job Recommendation"), 1)
+        self.assertLess(
+            out.index("[button] Job Recommendation"),
+            out.index("[button] Live Job Recommendation"),
+        )
+        self.assertNotIn("[button] Edit Job Description", out)
+        self.assertNotIn("active_job_description_draft", FAKE.session_state)
+        self.assertNotIn("active_job_description_editing", FAKE.session_state)
+
 
 class TestAnalyzeFlow(AppSmokeBase):
+    def test_resume_analyzer_job_description_remains_the_only_editor_and_syncs_state(self):
+        original = "Machine Learning Engineer\nPython and SQL required."
+        replacement = "Data Analyst\nSQL and Tableau required."
+        out = self.run_app("Analyze Resume", resume_jd=original)
+        self.assertIn("[text area] Paste Target Job Description", out)
+        self.assertNotIn("Job Description", FAKE.expanders)
+        self.assertEqual(FAKE.session_state["active_job_description"], original)
+
+        FAKE.session_state["resume_jd"] = replacement
+        self.run_app("Analyze Resume")
+        self.assertEqual(FAKE.session_state["active_job_description"], replacement)
+        self.assertEqual(FAKE.session_state["active_job_description_revision"], 1)
+
     def test_uploading_and_analyzing_saves_history_and_session(self):
         FAKE.uploads["Upload Resume (PDF/DOCX/TXT)"] = _docx_upload(RESUME_PARAS)
         auth_state = self.authenticated_state()
@@ -281,7 +344,7 @@ class TestAnalyzeFlow(AppSmokeBase):
         self.assertNotIn("Unexpected error", out)
         # the job description really reached the analysis
         self.assertEqual(FAKE.session_state["result"]["matching_method"], "TF-IDF cosine similarity")
-        self.assertEqual(FAKE.session_state["jd_text"], JD)
+        self.assertEqual(FAKE.session_state["analysis_job_description"], JD)
         self.assertTrue(FAKE.session_state["resume_analyzed_at"])
         self.assertIn("pytorch", FAKE.session_state["result"]["missing_skills"])
 
@@ -461,10 +524,132 @@ class TestHomePage(AppSmokeBase):
 
 
 class TestPagesWithData(AppSmokeBase):
-    def test_job_recommendations_offer_live_source_and_refresh(self):
-        out = self.run_app("Job Recommendations", **self.seed_analysis())
-        self.assertIn("Genuine live listings", out)
-        self.assertIn("Refresh live listings", out)
+    def test_job_recommendation_keeps_the_existing_resume_based_role_matches(self):
+        out = self.run_app("Job Recommendation", **self.seed_analysis())
+        self.assertIn("AI career matches", out)
+        self.assertNotIn("[form button] Search live jobs", out)
+
+    def test_live_job_recommendation_has_worldwide_location_inputs(self):
+        out = self.run_app("Live Job Recommendation", **self.seed_analysis())
+        self.assertIn("Live Job Recommendation", out)
+        self.assertIn("[form button] Search live jobs", out)
+        self.assertIn("Country", out)
+        self.assertIn("State / Province / Region", out)
+        self.assertIn("City or complete location", out)
+        self.assertNotIn("Job Description", FAKE.expanders)
+
+    def test_live_page_displays_all_qualifying_provider_results(self):
+        from services.live_jobs.base import provider_result
+        from unittest import mock
+
+        jobs = [{
+            "id": f"job-{index}",
+            "provider": "Jobicy",
+            "title": f"Machine Learning Engineer {index}",
+            "company": f"Company {index}",
+            "location": "Germany",
+            "country": "Germany",
+            "work_mode": "Remote",
+            "eligibility": "Germany",
+            "description": "Python, SQL, and PyTorch required for machine learning work.",
+            "required_skills": ["Python", "SQL", "PyTorch"],
+            "application_url": f"https://jobicy.com/jobs/{index}",
+            "source_url": f"https://jobicy.com/jobs/{index}",
+        } for index in range(12)]
+        results = {
+            "providers": [provider_result("Jobicy", jobs=jobs)],
+            "jobs": jobs,
+        }
+        FAKE.pressed.add("Search live jobs")
+        with mock.patch("ui.tools.search_live_jobs", return_value=results):
+            out = self.run_app("Live Job Recommendation", **self.seed_analysis())
+        for index in range(12):
+            self.assertIn(f"Machine Learning Engineer {index}", out)
+        self.assertIn("Showing all 12 available listing(s)", out)
+
+    def test_live_page_explains_missing_resume_and_job_description(self):
+        out = self.run_app("Live Job Recommendation")
+        self.assertIn("Upload and analyze your resume", out)
+
+        seeded = self.seed_analysis()
+        seeded["active_job_description"] = ""
+        seeded["resume_jd"] = ""
+        out = self.run_app("Live Job Recommendation", **seeded)
+        self.assertIn("Enter the Job Description in Resume Analyzer", out)
+        self.assertNotIn("[form button] Search live jobs", out)
+
+    def test_live_jobs_page_keeps_ai_matches_and_renders_a_successful_provider(self):
+        from unittest import mock
+        from services.live_jobs.base import ProviderError, provider_result
+
+        seeded = self.seed_analysis()
+        job = {
+            "id": "jobicy-123",
+            "provider": "Jobicy",
+            "title": "Machine Learning Engineer",
+            "company": "Example Remote",
+            "location": "Anywhere",
+            "country": None,
+            "eligibility": "Anywhere",
+            "work_mode": "Remote",
+            "employment_type": "Internship",
+            "experience_level": "Entry-level",
+            "description": "Python and SQL development role. " * 8,
+            "required_skills": [],
+            "tags": [],
+            "posted_date": "2026-12-20T10:00:00+00:00",
+            "salary_min": None,
+            "salary_max": None,
+            "currency": None,
+            "salary_period": None,
+            "application_url": "https://jobicy.com/jobs/jobicy-123",
+            "source_url": "https://jobicy.com/jobs/jobicy-123",
+        }
+        results = {
+            "providers": [
+                provider_result("Jobicy", jobs=[job]),
+                provider_result(
+                    "Remotive",
+                    error=ProviderError("unavailable", "Remotive is currently unavailable."),
+                ),
+            ],
+            "jobs": [job],
+        }
+        FAKE.pressed.add("Search live jobs")
+        with mock.patch("ui.tools.search_live_jobs", return_value=results) as search:
+            out = self.run_app("Live Job Recommendation", **seeded)
+
+        self.assertIn("Live Job Recommendation", out)
+        self.assertIn("Machine Learning Engineer", out)
+        self.assertIn("View original on Jobicy", out)
+        self.assertIn("Target-title relevance", out)
+        self.assertIn("Remotive is currently unavailable", out)
+        self.assertNotIn("Adzuna", out)
+        self.assertEqual(search.call_args.kwargs["keyword"], "Machine Learning Engineer")
+        self.assertNotIn(seeded["resume"]["text"], repr(search.call_args))
+
+    def test_live_job_results_are_hidden_until_search_after_active_description_changes(self):
+        seeded = self.seed_analysis()
+        seeded["active_job_description"] = "Data Analyst\nSQL and Tableau required."
+        seeded["active_job_description_revision"] = 1
+        FAKE.session_state.update({
+            "jobs_live_search_query": {"active_job_description_revision": 0},
+            "jobs_live_public_results": {"jobs": [], "providers": []},
+        })
+        out = self.run_app("Live Job Recommendation", **seeded)
+        self.assertIn("Search inputs changed. Search again", out)
+
+    def test_active_description_refreshes_the_resume_preview_analysis(self):
+        target = "Data Analyst\nSQL and Tableau required."
+        seeded = self.seed_analysis()
+        seeded["active_job_description"] = target
+        seeded["active_job_description_revision"] = 1
+        self.run_app("Job Recommendation", **seeded)
+        self.assertEqual(FAKE.session_state["analysis_job_description"], target)
+        self.assertEqual(
+            FAKE.session_state["result"]["job_description_insights"]["job_title"],
+            "Data Analyst",
+        )
 
     def test_roadmap_has_phases_and_official_links(self):
         out = self.run_app("Skill Roadmap", **self.seed_analysis())
@@ -473,7 +658,7 @@ class TestPagesWithData(AppSmokeBase):
     def test_recruiter_ranking_end_to_end(self):
         FAKE.uploads["Upload multiple resumes"] = [_docx_upload(RESUME_PARAS, "a.docx"),
                                                     _docx_upload(["Eve Moss", "eve@example.com", "Skills", "Python"], "b.docx")]
-        FAKE.session_state["recruiter_jd"] = JD
+        FAKE.session_state["active_job_description"] = JD
         FAKE.pressed.add("Rank candidates")
         out = self.run_app("Recruiter Workspace")
         self.assertEqual(len(FAKE.session_state["recruiter_rows"]), 2)
@@ -482,7 +667,7 @@ class TestPagesWithData(AppSmokeBase):
 
     def test_recruiter_survives_a_corrupt_file(self):
         FAKE.uploads["Upload multiple resumes"] = [_Upload(b"junk", "bad.pdf")]
-        FAKE.session_state["recruiter_jd"] = JD
+        FAKE.session_state["active_job_description"] = JD
         FAKE.pressed.add("Rank candidates")
         out = self.run_app("Recruiter Workspace")
         self.assertIn("Could not be analyzed", out)
@@ -491,7 +676,7 @@ class TestPagesWithData(AppSmokeBase):
         weak = _docx_upload(["Dana Roy", "dana@example.com", "Python"], "v1.docx")
         better = _docx_upload(RESUME_PARAS, "v2.docx")
         FAKE.uploads["Resume versions (the first file is the baseline)"] = [weak, better, _docx_upload(RESUME_PARAS, "v3.docx")]
-        FAKE.session_state["compare_jd"] = JD
+        FAKE.session_state["active_job_description"] = JD
         FAKE.pressed.add("Compare versions")
         out = self.run_app("Compare Versions")
         self.assertIn("What changed", out)
@@ -528,6 +713,100 @@ class TestBuilderPersistence(AppSmokeBase):
         self.assertIn("Original", out)
         self.assertIn("Suggested improvement", out)
         self.assertEqual(seeded["resume"]["skills"], original_skills)
+
+    def test_apply_accepted_suggestion_updates_builder_skills(self):
+        seeded = self.seed_analysis()
+        self.run_app("Resume Builder", **seeded)
+        FAKE.session_state["suggestion_decision_technical_skills"] = "Accept"
+        self.run_app("Resume Builder")
+        expected = ", ".join(seeded["resume"]["skills"])
+        FAKE.session_state["b_skills"] = "Manually edited skills"
+        FAKE.pressed.add("Apply accepted changes")
+
+        out = self.run_app_with_pre_callback("Resume Builder", "builder_apply_suggestions")
+
+        self.assertEqual(FAKE.session_state["b_skills"], expected)
+        self.assertEqual(FAKE.session_state["builder_data"]["b_skills"], expected)
+
+    def test_apply_callback_updates_widget_keys_before_instantiation_once(self):
+        from ui import tools
+
+        class WidgetGuardState(_State):
+            def __init__(self):
+                super().__init__()
+                object.__setattr__(self, "instantiated", set())
+                object.__setattr__(self, "writes", {})
+
+            def __setitem__(self, key, value):
+                if key in self.instantiated and self.get(key) != value:
+                    raise AssertionError(f"widget key {key} changed after instantiation")
+                self.writes[key] = self.writes.get(key, 0) + 1
+                super().__setitem__(key, value)
+
+        previous_state = FAKE.session_state
+        state = WidgetGuardState()
+        records = []
+        accepted = []
+        rejected = []
+        try:
+            for key in tools._KEYS:
+                state[key] = "original-" + key
+                suggestion_id = "apply-" + key
+                records.append({
+                    "id": suggestion_id,
+                    "category": key,
+                    "applyable": True,
+                    "apply_target": key,
+                    "apply_value": "suggested-" + key,
+                })
+                accepted.append(suggestion_id)
+            rejected.append("apply-b_experience")
+            records.extend([
+                {
+                    "id": "non-applyable",
+                    "category": "Non-applyable",
+                    "applyable": False,
+                    "apply_target": "b_skills",
+                    "apply_value": "unsupported",
+                },
+                {
+                    "id": "rejected",
+                    "category": "Rejected",
+                    "applyable": True,
+                    "apply_target": "b_skills",
+                    "apply_value": "rejected",
+                },
+            ])
+            accepted.extend(["non-applyable", "rejected"])
+            rejected.append("rejected")
+            state["builder_suggestion_accepted"] = accepted
+            state["builder_suggestion_rejected"] = rejected
+            FAKE.session_state = state
+
+            tools._apply_accepted_builder_suggestions(records)
+
+            for key in tools._KEYS:
+                expected = "original-" + key if key == "b_experience" else "suggested-" + key
+                self.assertEqual(state[key], expected)
+            self.assertEqual(state["b_skills"], "suggested-b_skills")
+            self.assertEqual(state["builder_suggestion_apply_result"]["applied"],
+                             [key for key in tools._KEYS if key != "b_experience"])
+
+            state.instantiated.update(tools._KEYS)
+            widget_writes_after_first_apply = {
+                key: state.writes[key] for key in tools._KEYS
+            }
+            tools._apply_accepted_builder_suggestions(records)
+            self.assertEqual(
+                {key: state.writes[key] for key in tools._KEYS},
+                widget_writes_after_first_apply,
+            )
+            self.assertEqual(
+                state["builder_suggestion_apply_result"]["previously_applied"],
+                [key for key in tools._KEYS if key != "b_experience"],
+            )
+        finally:
+            FAKE.session_state = previous_state
 
 
 class TestBlockedComponents(AppSmokeBase):
@@ -570,7 +849,7 @@ class TestBlockedComponents(AppSmokeBase):
         import services.textsim as textsim
         FAKE.uploads["Upload Resume (PDF/DOCX/TXT)"] = _docx_upload(RESUME_PARAS)
         FAKE.pressed.add("Analyze resume")
-        FAKE.session_state["Paste Target Job Description"] = JD
+        FAKE.session_state["resume_jd"] = JD
         with mock.patch.object(textsim, "_sklearn_vectorizer", False):
             out = self.run_app("Analyze Resume")
         self.assertIn("result", FAKE.session_state)

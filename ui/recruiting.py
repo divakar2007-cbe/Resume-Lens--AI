@@ -5,6 +5,7 @@ import streamlit as st
 from services.analyzer import analyze_resume, compare_resumes, explain_changes
 from services.parser import ResumeParsingError, parse_resume
 from ui import components as c
+from ui.job_description import active_job_description, active_job_description_revision
 from ui.pages import semantic_enabled
 
 _ERROR_ROW = {"Match Score": 0, "ATS Score": 0, "Matched Skills": 0, "Skill Gaps": "Error",
@@ -28,7 +29,11 @@ def _rank_row(position, row):
 def render_recruiter():
     c.page_header("Recruiter workspace", "Rank candidates against one job. This is decision support: it scores skills, keywords "
                   "and stated experience only, never personal characteristics, and should not replace human review.", "Recruiting")
-    job = st.text_area("Recruiter Job Description", height=160, key="recruiter_jd")
+    job = active_job_description()
+    if job:
+        st.caption("Ranking uses the active Job Description entered in Resume Analyzer.")
+    else:
+        st.info("Set an active Job Description in Resume Analyzer before ranking candidates.")
     resumes = st.file_uploader("Upload multiple resumes", type=["pdf", "docx", "txt"], accept_multiple_files=True, key="multi")
     if resumes and not job.strip():
         st.warning("Please paste a job description before ranking candidates.")
@@ -57,9 +62,12 @@ def render_recruiter():
             status.update(label=f"Ranked {len(rows)} resume(s)", state="complete")
         # Kept in session memory only so the filters below survive reruns.
         st.session_state["recruiter_rows"], st.session_state["recruiter_details"] = rows, details
+        st.session_state["recruiter_job_description_revision"] = active_job_description_revision()
 
     if not st.session_state.get("recruiter_rows"):
         return c.empty_state("Upload resumes and paste a job description to rank candidates.")
+    if st.session_state.get("recruiter_job_description_revision") != active_job_description_revision():
+        return st.warning("The active Job Description changed. Rerank candidates to refresh their match results.")
     details = st.session_state.get("recruiter_details", {})
     full = pd.DataFrame(st.session_state["recruiter_rows"])
     ok = full[full["Skill Gaps"] != "Error"]
@@ -114,7 +122,11 @@ def render_recruiter():
 
 def render_compare():
     c.page_header("Compare resume versions", "See whether a revision actually improved the metrics, and why.", "Recruiting")
-    jd = st.text_area("Job Description for Comparison", height=140, key="compare_jd")
+    jd = active_job_description()
+    if jd:
+        st.caption("Comparison uses the active Job Description entered in Resume Analyzer.")
+    else:
+        st.info("No active Job Description. Comparison will use ATS and resume-quality scores only.")
     files = st.file_uploader("Resume versions (the first file is the baseline)", type=["pdf", "docx", "txt"],
                              accept_multiple_files=True, key="compare_files")
     if files and len(files) < 2:

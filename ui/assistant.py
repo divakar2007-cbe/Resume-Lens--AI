@@ -6,6 +6,7 @@ import streamlit as st
 from services.analyzer import analyze_resume
 from services.chat import SUGGESTED_PROMPTS, ResumeChat
 from ui import components as c
+from ui.job_description import active_job_description
 from ui.pages import active_resume_context, go_to, need_analysis, semantic_enabled
 
 
@@ -80,13 +81,14 @@ def render_assistant():
 
     jd_done = bool(result and result["ats_checks"].get("Job description supplied"))
     with st.expander("Check fit for a job description", expanded=not jd_done):
-        jd = st.text_area("Job description", value=st.session_state.get("jd_text", ""), key="assistant_jd", height=150)
-        if st.button("Analyze fit", key="assistant_fit"):
-            if jd.strip():
+        jd = active_job_description()
+        if jd:
+            st.caption("Using the active Job Description entered in Resume Analyzer.")
+            if st.button("Analyze fit", key="assistant_fit"):
                 st.session_state["result"] = analyze_resume(resume, jd, use_semantic=semantic_enabled())
                 st.session_state["result_context_id"] = st.session_state["resume_context_id"]
-                st.session_state["jd_text"] = jd
+                st.session_state["analysis_job_description"] = jd
                 st.session_state["resume_analyzed_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 st.success("Done. Ask: \"Am I suitable for this job?\"")
-            else:
-                st.warning("Paste a job description first.")
+        else:
+            st.info("Add a Job Description in Resume Analyzer to compare your resume with a role.")

@@ -61,6 +61,14 @@ class TestLiveJobs(unittest.TestCase):
         self.assertEqual(fetched["jobs"][0]["application_url"], "https://remotive.com/remote-jobs/example-python")
         self.assertEqual(fetched["jobs"][0]["company"], "Example Co")
 
+    @patch("urllib.request.urlopen")
+    def test_remotive_can_request_the_complete_public_feed_without_a_top_limit(self, urlopen):
+        urlopen.return_value = self._response({"jobs": []})
+        fetched = fetch_live_jobs(limit=None)
+        self.assertTrue(fetched["ok"])
+        request_url = urlopen.call_args.args[0].full_url
+        self.assertNotIn("limit=", request_url)
+
     @patch("urllib.request.urlopen", side_effect=TimeoutError("timed out"))
     def test_unavailable_source_returns_error_without_fake_jobs(self, urlopen):
         fetched = fetch_live_jobs()

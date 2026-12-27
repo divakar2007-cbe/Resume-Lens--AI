@@ -2,28 +2,33 @@
 import streamlit as st
 
 from services import auth
+from services.analyzer import analyze_resume
 from ui import components as c
+from ui.job_description import active_job_description, initialize_active_job_description
 
 NAV_GROUPS = [
     ("WORKSPACE", ["Home", "Dashboard", "Analyze Resume", "Talk to Resume"]),
-    ("CAREER TOOLS", ["Resume Builder", "Job Recommendations", "Skill Roadmap", "Mock Interview"]),
+    ("CAREER TOOLS", ["Resume Builder", "Skill Roadmap", "Mock Interview"]),
     ("RECRUITING", ["Recruiter Workspace", "Compare Versions"]),
     ("SYSTEM", ["Model Evaluation", "History"]),
 ]
-PAGES = [page for _, pages in NAV_GROUPS for page in pages]
+JOB_RECOMMENDATION_PAGES = ["Job Recommendation", "Live Job Recommendation"]
+PAGES = [page for _, pages in NAV_GROUPS for page in pages] + JOB_RECOMMENDATION_PAGES
 # Pages restricted to certain roles when sign-in is enabled.
 PAGE_ROLES = {"Recruiter Workspace": {"recruiter", "admin"}}
 SAFE_PREFERENCES = {"nav", "theme", "light_theme", "use_semantic"}
 RESUME_CONTEXT_KEYS = {
     "resume", "result", "resume_context_id", "result_context_id", "resume_analyzed_at",
-    "jd_text", "resume_jd", "assistant_jd", "chat_history", "chat_pending",
+    "jd_text", "resume_jd", "assistant_jd", "analysis_job_description", "chat_history", "chat_pending",
     "chat_pending_context_id", "chat_context_id",
     "builder_data", "builder_suggestion_result", "builder_suggestion_accepted",
     "builder_suggestion_rejected", "builder_suggestion_jd", "interview",
     "jobs_live_cache", "jobs_live_role", "jobs_live_location", "jobs_live_employment",
     "jobs_live_experience", "jobs_live_min", "jobs_jd",
 }
-RESUME_CONTEXT_PREFIXES = ("b_", "ans_", "iv_", "assistant_", "builder_", "suggestion_decision_")
+RESUME_CONTEXT_PREFIXES = (
+    "b_", "ans_", "iv_", "assistant_", "builder_", "suggestion_decision_", "jobs_live_",
+)
 
 
 def clear_user_session_state(preserve_user=False):
@@ -51,6 +56,11 @@ def active_resume_context():
         return None, None
     if st.session_state.get("result_context_id") != context_id:
         return None, None
+    description = active_job_description()
+    if st.session_state.get("analysis_job_description") != description:
+        result = analyze_resume(resume, description, use_semantic=semantic_enabled())
+        st.session_state["result"] = result
+        st.session_state["analysis_job_description"] = description
     return resume, result
 
 
@@ -112,6 +122,7 @@ def render_login():
 
 def render_sidebar(user):
     """Brand, grouped navigation (buttons), account and settings."""
+    initialize_active_job_description()
     with st.sidebar:
         c.html(c.brand())
         current = st.session_state.get("nav", "Home")
@@ -123,6 +134,20 @@ def render_sidebar(user):
             for page in visible:
                 st.button(page, key=f"nav_{page}", on_click=go_to, args=(page,), **c.stretch(),
                           type="primary" if page == current else "secondary")
+            if group == "CAREER TOOLS":
+                with st.expander(
+                    "Job Recommendation",
+                    expanded=current in JOB_RECOMMENDATION_PAGES,
+                ):
+                    for page in JOB_RECOMMENDATION_PAGES:
+                        st.button(
+                            page,
+                            key=f"nav_{page}",
+                            on_click=go_to,
+                            args=(page,),
+                            **c.stretch(),
+                            type="primary" if page == current else "secondary",
+                        )
         st.divider()
         if user:
             st.caption(f"Signed in as **{user['username']}** ({user['role']})")

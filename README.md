@@ -6,16 +6,20 @@ detects and prioritizes skill gaps, performs ATS-style checks, answers
 questions about a resume, builds and exports resumes, plans learning, runs
 mock interviews, and ranks multiple candidates for recruiters.
 
-Everything runs locally on free, open-source libraries - no paid APIs, no
-external services, and no generative model. Where a feature could be mistaken
-for something stronger than it is (the ATS score, job recommendations, interview
-feedback), the app and this README say what it actually is.
+Core resume processing uses free, open-source libraries and runs locally; no
+generative model is required. Live job search is an optional server-side
+integration with public listing providers.
+Where a feature could be mistaken for something stronger than it is (the ATS
+score, job recommendations, interview feedback), the app and this README say
+what it actually is.
 
 ## App pages
 
 The interface is a dark, minimal design system ("ResumeLens"): deep-navy surfaces, one indigo-violet accent,
-animated score rings and charts drawn as inline SVG, and a grouped sidebar. It uses no external fonts, scripts or
-network requests, honours "reduce motion", and is a single theme (there is no light-theme toggle).
+animated score rings and charts drawn as inline SVG, and a grouped sidebar. It
+uses no external fonts or scripts, honours "reduce motion", and is a single
+theme (there is no light-theme toggle). The Live Jobs page makes server-side
+requests to its configured job-listing providers only when a search is submitted.
 
 | Page | What it does |
 |---|---|
@@ -24,11 +28,12 @@ network requests, honours "reduce motion", and is a single theme (there is no li
 | Talk to Resume | Full-width conversation with suggested questions, resume evidence, and an expandable job-description fit check |
 | Dashboard | Averages from valid saved scores, current/latest resume details and ATS radar, skill insights, timestamped score trends, and a read-only Plan Your Learning section |
 | Resume Builder | Editor with a **live formatted preview**, Classic / Modern templates, DOCX and PDF export, optional reordering of existing skills |
-| Job Recommendations | Genuine live listings from Remotive with resume-specific matching, filters, posting/source details and original application links, plus comparison with a pasted job description |
+| Job Recommendation | Existing resume-based role recommendations and comparison with the Job Description entered in Resume Analyzer |
+| Live Job Recommendation | Separate worldwide location and keyword search, with live listings scored against the active resume and Job Description |
 | Skill Roadmap | Coverage ring, phased timeline, priority filter, per-skill learning plan with official documentation links |
 | Mock Interview | One question at a time with previous/next, criteria-based feedback per answer, and a session summary |
-| Recruiter Workspace | Explainable ranking (bars, not just numbers), search, minimum-score filter, sorting, CSV export, candidate detail showing exactly how each score was built |
-| Compare Versions | Two to four versions against a baseline, metric deltas, and a plain-language list of what changed |
+| Recruiter Workspace | Explainable ranking (bars, not just numbers), using the active Job Description, with search, minimum-score filter, sorting, CSV export and candidate details |
+| Compare Versions | Two to four versions against a baseline and the active Job Description, with metric deltas and a plain-language list of what changed |
 | Model Evaluation | Demo-classifier metrics, confusion matrix, metric explanations, and an environment check |
 | History | Activity timeline, search, open a record, delete one record or all |
 
@@ -59,7 +64,9 @@ Open `http://127.0.0.1:8501` after Streamlit reports that it is running.
   ```
 
   The app reads this setting from the environment; Streamlit exposes root-level secrets as environment variables.
-  No API credentials are required for the core app. Do not set the login requirement to `0` on a public deployment.
+  No API credentials are required for core resume analysis or live job search.
+  Jobicy and Remotive are public sources. Do not set the login requirement to
+  `0` on a public deployment.
 - The root `requirements.txt` supplies the Streamlit dependencies, and `.streamlit/config.toml` sets the 10 MB upload
   limit. No separate API service is needed.
 - SQLite is stored at `database/resume_analyzer.db` by default. `RESUME_ANALYZER_DB_DIR` changes only its local
@@ -287,11 +294,40 @@ answer in unusual wording can score low. Treat it as practice guidance, not a
 prediction of a real interviewer's judgment. Feedback never suggests inventing
 numbers or results.
 
+## Shared recommendation context
+
+The Job Description is entered once in Resume Analyzer and shared session-
+locally with the resume assistant, Resume Builder suggestions, both
+recommendation pages, Recruiter Workspace, and Compare Versions. It is not
+stored in analysis history or sent to job providers. Live results are hidden
+when the active resume, Job Description, or search inputs change until a new
+search is submitted.
+
 ## Job recommendations
 
-Recommendations come from a small built-in set of **role profiles** (required
-skills per role), not live job listings. No job-board API is integrated. If you
-want live listings, a provider (with its own API key) would need to be added.
+The **Job Recommendation** page keeps the built-in resume-skill role profiles.
+The separate **Live Job Recommendation** page accepts country, state/province/
+region, city or a complete location, plus an optional keyword. Jobicy is a
+remote-jobs source with a country/region taxonomy; its geo filter is not
+city-level. Remotive is also a remote-jobs source and has no location query
+parameter, so its applicant eligibility is checked locally. Neither source is treated as
+worldwide-eligible unless the listing says so. Provider coverage varies by
+country; unsupported or unavailable providers are reported rather than
+represented as a complete local-job search.
+
+Jobicy pagination is followed until the provider reports no more pages.
+Remotive's public API returns its available feed; it is cached for six
+hours to respect its request guidance. Duplicate listings are merged while
+retaining source links.
+
+Resume-to-listing comparisons are computed locally and are heuristic
+compatibility estimates, not hiring probabilities. Providers receive only
+search terms and location fields supported by their APIs; resume text, contact
+details, match scores, and the full Job Description are not sent. Live listings depend on third-party availability,
+rate limits, and each listing's eligibility rules. Listings distinguish
+worldwide remote, India-eligible, region-restricted, and unclear eligibility;
+remote work mode alone does not imply worldwide eligibility. Check provider
+status and the original employer posting before applying.
 
 ## Accounts, privacy and security
 
@@ -380,11 +416,11 @@ nothing here can work around that.
 
 ## Not implemented
 
-This remains a Streamlit application. External live job-board integrations,
-paid LLM credentials, PostgreSQL/S3 deployment, AWS configuration and
-error-monitoring services are not enabled without the required provider
-account and credentials. A light/dark theme switcher is implemented, and
-optional FastAPI/React code is retained without replacing the Streamlit UI.
+This remains a Streamlit application. Paid LLM credentials,
+PostgreSQL/S3 deployment, AWS configuration and error-monitoring services are
+not enabled without the required provider account and credentials. A
+light/dark theme switcher is implemented, and optional FastAPI/React code is
+retained without replacing the Streamlit UI.
 
 ## Resume parsing
 

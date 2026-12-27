@@ -10,6 +10,7 @@ from services.database import DatabaseError, save_analysis
 from services.parser import ResumeParsingError, parse_resume
 from services.recommender import recommend_jobs
 from ui import components as c
+from ui.job_description import active_job_description, set_active_job_description, sync_active_job_description_from_analyzer
 from ui.pages import active_resume_context, clear_resume_session_state, go_to, semantic_enabled
 
 SECTION_NAMES = ["summary", "objective", "education", "experience", "projects",
@@ -25,13 +26,17 @@ def render_analyze(user):
     left, right = st.columns(2, gap="large")
     with left:
         uploaded = st.file_uploader("Upload Resume (PDF/DOCX/TXT)", type=["pdf", "docx", "txt"],
-                                    key="resume_upload", on_change=clear_resume_session_state)
+                                    key="resume_upload", on_change=clear_resume_session_state,
+                                    args=(("resume_jd",),))
         if uploaded:
             size_kb = max(1, len(uploaded.getvalue()) // 1024)
             c.html(c.chips([uploaded.name, f"{size_kb} KB"], "accent"))
     with right:
         jd = st.text_area("Paste Target Job Description", key="resume_jd", height=190,
-                          placeholder="Paste the job posting here to get a job-match score and skill gaps.")
+                          placeholder="Paste the job posting here to get a job-match score and skill gaps.",
+                          on_change=sync_active_job_description_from_analyzer)
+    set_active_job_description(jd)
+    jd = active_job_description()
     if not jd.strip():
         st.caption("No job description yet: you'll still get an ATS compatibility score, but no job-match score.")
 
@@ -50,7 +55,7 @@ def render_analyze(user):
                     result=result,
                     resume_context_id=context_id,
                     result_context_id=context_id,
-                    jd_text=jd,
+                    analysis_job_description=jd,
                     chat_history=[],
                     chat_context_id=context_id,
                     resume_analyzed_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),

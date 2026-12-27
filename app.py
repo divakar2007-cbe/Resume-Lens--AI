@@ -14,7 +14,7 @@ from ui.pages import PAGES, can_access, clear_user_session_state, render_login, 
 from ui.recruiting import render_compare, render_recruiter
 from ui.system import render_dashboard, render_history, render_model
 from ui.theme import apply_theme
-from ui.tools import render_builder, render_interview, render_jobs, render_roadmap
+from ui.tools import render_builder, render_interview, render_jobs, render_live_jobs, render_roadmap
 
 st.set_page_config(page_title="ResumeLens · AI Resume Intelligence", page_icon="🔍", layout="wide")
 setup_logging()
@@ -44,7 +44,8 @@ PAGE_RENDERERS = {
     "Talk to Resume": render_assistant,
     "Dashboard": lambda: render_dashboard(user),
     "Resume Builder": render_builder,
-    "Job Recommendations": render_jobs,
+    "Job Recommendation": render_jobs,
+    "Live Job Recommendation": render_live_jobs,
     "Skill Roadmap": render_roadmap,
     "Mock Interview": render_interview,
     "Recruiter Workspace": render_recruiter,

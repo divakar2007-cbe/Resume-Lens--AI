@@ -43,6 +43,12 @@ class TestJobDescriptionExtraction(unittest.TestCase):
         info = analyze_job_description(SAMPLE_JD)
         self.assertEqual(info["job_title"], "Junior Machine Learning Engineer")
 
+    def test_extracts_short_title_before_same_line_description(self):
+        info = analyze_job_description(
+            "Machine Learning Engineer. Python, SQL, PyTorch required."
+        )
+        self.assertEqual(info["job_title"], "Machine Learning Engineer")
+
     def test_required_vs_preferred_skills(self):
         info = analyze_job_description(SAMPLE_JD)
         self.assertIn("python", info["required_skills"])

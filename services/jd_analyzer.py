@@ -37,7 +37,7 @@ def _extract_title(jd_text):
     lines = [l.strip() for l in jd_text.splitlines() if l.strip()]
     if not lines:
         return None
-    first = lines[0]
+    first = re.split(r"\.\s+", lines[0], maxsplit=1)[0].strip()
     # A plausible title is short and doesn't read like a full sentence.
     if 1 <= len(first.split()) <= 8 and not first.endswith("."):
         return first

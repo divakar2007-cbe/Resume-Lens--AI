@@ -45,7 +45,9 @@ def fetch_live_jobs(role="", location="", employment_type="", limit=50, timeout=
     location = (location or "").strip()
     employment_type = (employment_type or "").strip().lower()
     base_url = (os.getenv("RESUME_ANALYZER_JOBS_API_URL") or "https://remotive.com/api/remote-jobs").strip()
-    params = {"limit": str(max(1, min(int(limit), 100)))}
+    params = {}
+    if limit is not None:
+        params["limit"] = str(max(1, min(int(limit), 100)))
     if role:
         params["search"] = role
     url = base_url + ("&" if "?" in base_url else "?") + urllib.parse.urlencode(params)
